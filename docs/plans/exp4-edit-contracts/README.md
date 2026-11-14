@@ -53,15 +53,20 @@ matches is an error, as in exact mode.
 
 The tool result names the stage that matched, so every log line shows how loose each edit was.
 
-**Tasks.** About 24 hand-written tasks over 4 small Python repos (150–400 lines per file), with a
+**Tasks.** About 24 hand-written tasks over 4 Python repos (main files 400–800 lines), with a
 reference solution, public tests and hidden tests. The hidden tests include regression tests for
 code the task doesn't touch. Each task is labeled before any run with the stressors it contains:
 
-- `dup`: the snippet to change appears twice, so a short `old` is ambiguous
-- `ws`: tabs, trailing spaces or mixed indentation near the edit
-- `uni`: curly quotes or dashes in strings or comments near the edit
-- `multi`: three or more edits in one file
-- `long`: a file over 300 lines
+- `dup`: a block of 5+ lines appears verbatim at least twice, and only one copy may change
+- `near`: the edit target has a near-twin elsewhere in the file (difflib ratio ≥ 0.9) that must not change
+- `ws`: the edited file is tab-indented and has trailing whitespace
+- `uni`: the text being changed contains curly quotes or dashes
+- `multi`: three or more separate edits in one file
+- `far`: edit sites in one file at least 150 lines apart, so a single block edit is expensive
+- `multifile`: the change spans two or more files
+- `long`: an edited file is 400+ lines
+
+(Stricter than the trial's definitions, which no model failed.)
 
 `uv run edit_tasks.py` self-checks each task: the original fails the hidden tests, the reference
 passes them, and the stressor labels match the files.
@@ -127,6 +132,10 @@ Reporting:
 - Hand-written Python tasks with stressor labels, not a SWE-bench Lite subset.
 - No Kimi K3 for now.
 - Exp 3 goes first: committed locally as `eb7c4a1`, unpushed until the Exp 3 README section is written.
+- After the trial hit the ceiling (0/120 failed edits), Dhruv chose harder, realistic tasks: real-repo-size
+  files and stricter stressors (below). Correctness stays the question; cost ($ per solved task and output
+  tokens) becomes a co-primary metric. The 3 trial tasks are kept, marked `trial`, and left out of the pilot
+  and the full run.
 
 ## Constraints
 

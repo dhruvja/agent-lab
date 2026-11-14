@@ -2,13 +2,13 @@
   "schema_version": 2,
   "mode": "compact",
   "frontier": [
-    "phase-01"
+    "phase-02"
   ],
   "phases": [
     {
       "id": "phase-01",
       "file": "01-trial-slice.md",
-      "status": "in_progress",
+      "status": "complete",
       "blocked_by": [],
       "owns_paths": [
         "edit_tools.py",
@@ -20,32 +20,37 @@
       "verification": [
         {
           "command": "uv run python -m unittest test_edit_tools -v",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "uv run python -m unittest test_edit_tools: 19 tests OK"
         },
         {
           "command": "uv run edit_tasks.py",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "uv run edit_tasks.py: inv-ship-zero, inv-bulk-discount, inv-log-notes ok (dup 1, ws 1, multi 1)"
         },
         {
           "command": "uv run run_edit.py --arm <each> --models deepseek-ai/DeepSeek-V4.1-Flash --repeats 1 --budget 0.5 --tag trial",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "trial runs runs/edit_20261114-*_trial.jsonl: 51 rows (45 = 3 tasks x 5 arms x 3 models, + 6 Qwen whole reruns), all fields present, $0.07 total, 45/45 and 6/6 solved, 0/120 failed edits"
         },
         {
           "command": "git log -1 && git status",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "commit 17790b0 local; git status shows Exps 1-3 files unchanged"
         }
       ],
-      "evidence": [],
+      "evidence": [
+        "uv run python -m unittest test_edit_tools: 19 tests OK",
+        "uv run edit_tasks.py: inv-ship-zero, inv-bulk-discount, inv-log-notes ok (dup 1, ws 1, multi 1)",
+        "trial runs runs/edit_20261114-*_trial.jsonl: 51 rows (45 = 3 tasks x 5 arms x 3 models, + 6 Qwen whole reruns), all fields present, $0.07 total, 45/45 and 6/6 solved, 0/120 failed edits",
+        "commit 17790b0 local; git status shows Exps 1-3 files unchanged"
+      ],
       "blocker_reason": "",
       "execution": {
         "run_id": "a018f759-2ae6-4928-82ed-2612b97da10a",
         "started_from": "eb7c4a1",
-        "result": "",
-        "handoff": "",
+        "result": "17790b0",
+        "handoff": "docs/plans/exp4-edit-contracts/README.md#what-gets-measured (Phase 01 lessons)",
         "consumed_handoffs": [],
         "shared_evidence_reason": ""
       }
@@ -53,12 +58,14 @@
     {
       "id": "phase-02",
       "file": "02-tasks-and-pilot.md",
-      "status": "pending",
+      "status": "in_progress",
       "blocked_by": [
         "phase-01"
       ],
       "owns_paths": [
+        "edit_types.py",
         "edit_tasks.py",
+        "tasks_*.py",
         "edit_tools.py",
         "run_edit.py",
         "test_edit_tools.py",
@@ -68,33 +75,40 @@
       "verification": [
         {
           "command": "uv run edit_tasks.py",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "uv run edit_tasks.py: 27/27 tasks ok (24 + 3 trial); stressor counts dup 8, near 10, ws 8, uni 9, multi 10, far 9, multifile 7, long 19"
         },
         {
           "command": "uv run python -m unittest test_edit_tools -v",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "uv run python -m unittest test_edit_tools: 19 tests OK"
         },
         {
           "command": "uv run run_edit.py ... --budget 3 --tag pilot",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "pilot runs runs/edit_*pilot*.jsonl: 90 scored attempts (6 tasks x 5 arms x 3 models; 77 API failures rerun via --rerun-from), $0.59 total, 26/284 failed edit calls (all Qwen), 0 harness errors"
         },
         {
           "command": "full-run configuration and projection recorded in pilot.md",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "pilot.md: projection $6.93 with whole, $5.22 without; whole kept; full run = 5 arms x 3 models x 24 tasks x 3 repeats, effort low, --budget 1.8 per arm; no task replaced"
         }
       ],
-      "evidence": [],
+      "evidence": [
+        "uv run edit_tasks.py: 27/27 tasks ok (24 + 3 trial); stressor counts dup 8, near 10, ws 8, uni 9, multi 10, far 9, multifile 7, long 19",
+        "uv run python -m unittest test_edit_tools: 19 tests OK",
+        "pilot runs runs/edit_*pilot*.jsonl: 90 scored attempts (6 tasks x 5 arms x 3 models; 77 API failures rerun via --rerun-from), $0.59 total, 26/284 failed edit calls (all Qwen), 0 harness errors",
+        "pilot.md: projection $6.93 with whole, $5.22 without; whole kept; full run = 5 arms x 3 models x 24 tasks x 3 repeats, effort low, --budget 1.8 per arm; no task replaced"
+      ],
       "blocker_reason": "",
       "execution": {
-        "run_id": "",
-        "started_from": "",
+        "run_id": "a018f759-2ae6-4928-82ed-2612b97da10a",
+        "started_from": "17790b0",
         "result": "",
-        "handoff": "",
-        "consumed_handoffs": [],
+        "handoff": "docs/plans/exp4-edit-contracts/pilot.md#full-run-configuration",
+        "consumed_handoffs": [
+          "docs/plans/exp4-edit-contracts/README.md#what-gets-measured (Phase 01 lessons)"
+        ],
         "shared_evidence_reason": ""
       }
     },
@@ -140,7 +154,9 @@
         "started_from": "",
         "result": "",
         "handoff": "",
-        "consumed_handoffs": [],
+        "consumed_handoffs": [
+          "docs/plans/exp4-edit-contracts/pilot.md#full-run-configuration"
+        ],
         "shared_evidence_reason": ""
       }
     }

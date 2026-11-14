@@ -21,12 +21,15 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import uuid
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
+import openai
 from openai import OpenAI
 
 import edit_tasks
@@ -72,22 +75,51 @@ EDIT_TOOLS = {
 }
 EDIT_TOOLS["repair"] = EDIT_TOOLS["exact"]
 
+sys.stdout.reconfigure(line_buffering=True)  # progress shows up when output goes to a log file
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--arm", required=True, choices=["exact", "fuzzy", "repair", "lines", "whole"])
 parser.add_argument("--models", required=True)
 parser.add_argument("--efforts", default="low", help="comma list")
 parser.add_argument("--repeats", type=int, default=1)
-parser.add_argument("--tasks", help="comma list of task ids (default: all)")
+parser.add_argument("--tasks", help="comma list of task ids (default: every non-trial task)")
 parser.add_argument("--max-tools", type=int, default=20, help="tool calls per attempt before it is cut off")
 parser.add_argument("--max-output", type=int, default=16000)
-parser.add_argument("--workers", type=int, default=16)
+parser.add_argument("--workers", type=int, default=4)
+parser.add_argument("--rpm", type=int, default=30, help="API requests per minute across all threads, polls included "
+                    "(Sail caps accounts on promotional credits)")
+parser.add_argument("--rerun-from", help="run file: rerun only its attempts that failed on the API (error_kind=api)")
 parser.add_argument("--budget", type=float, required=True, help="stop starting new attempts once this run has spent this many USD")
 parser.add_argument("--tag", default="")
 args = parser.parse_args()
 
 if not os.environ.get("SAIL_API_KEY"):
     sys.exit("export SAIL_API_KEY first (create one at https://app.sailresearch.com/api-keys)")
-client = OpenAI(base_url="https://api.sailresearch.com/v1", api_key=os.environ["SAIL_API_KEY"], max_retries=5)
+client = OpenAI(base_url="https://api.sailresearch.com/v1", api_key=os.environ["SAIL_API_KEY"], max_retries=0)
+_sent, _lock = deque(), threading.Lock()
+
+
+def api(fn, *a, **kw):
+    """Every Sail request goes through here: at most --rpm requests per rolling minute across threads, and a 429
+    waits for Retry-After (at least 20 s) instead of failing the attempt. Other transient errors back off and retry."""
+    for i in range(12):
+        while True:
+            with _lock:
+                now = time.time()
+                while _sent and now - _sent[0] > 60:
+                    _sent.popleft()
+                if len(_sent) < args.rpm:
+                    _sent.append(now)
+                    break
+                wait = 60 - (now - _sent[0]) + 0.1
+            time.sleep(wait)
+        try:
+            return fn(*a, **kw)
+        except openai.RateLimitError as e:
+            time.sleep(max(20.0, float(e.response.headers.get("retry-after") or 0)) * (1 + 0.25 * i))
+        except (openai.APIConnectionError, openai.InternalServerError):
+            time.sleep(min(5 * 2 ** i, 120))
+    return fn(*a, **kw)
 TOOLS = COMMON + [EDIT_TOOLS[args.arm]]
 spent = 0.0  # USD of finished attempts in this run, updated by the main thread
 
@@ -105,7 +137,7 @@ def call(model, effort, conversation, tools, tries=3):
 
 def _call_once(model, effort, conversation, tools):
     kw = {"tools": tools, "tool_choice": "auto"} if tools else {}
-    r = client.responses.create(model=model, input=conversation, background=True, reasoning={"effort": effort},
+    r = api(client.responses.create, model=model, input=conversation, background=True, reasoning={"effort": effort},
                                 max_output_tokens=args.max_output, metadata={"completion_window": "flex"},
                                 extra_headers={"Idempotency-Key": str(uuid.uuid4())}, **kw)
     delay, deadline = 3, time.time() + 3600
@@ -114,7 +146,7 @@ def _call_once(model, effort, conversation, tools):
             raise TimeoutError(f"response {r.id} still {r.status} after an hour")
         time.sleep(delay)
         delay = min(delay * 1.5, 20)
-        r = client.responses.retrieve(r.id)
+        r = api(client.responses.retrieve, r.id)
     if r.status in ("failed", "cancelled"):
         raise RuntimeError(f"response {r.id} {r.status}: {r.error}")
     return r
@@ -177,7 +209,7 @@ def attempt(model, effort, task, rep):
             return test_report(files, task)
         return edit(name, a)
 
-    n_tools, hit_cap, malformed = 0, False, 0
+    n_tools, hit_cap, malformed, error_kind = 0, False, 0, None
     try:
         while True:
             r = call(model, effort, conversation, TOOLS)
@@ -209,6 +241,8 @@ def attempt(model, effort, task, rep):
                 break
     except Exception as e:  # keep the steps we have; the files are graded as they stand
         error = repr(e)[:500]
+        # api: Sail failed us (rate limit, timeout, server); such rows are rerun, never scored
+        error_kind = "api" if isinstance(e, (openai.APIError, TimeoutError, RuntimeError)) else "harness"
 
     g = edit_tasks.grade(task, files)
     recovered = sum(1 for i, e in enumerate(edits) if e["outcome"] != "applied"
@@ -221,13 +255,19 @@ def attempt(model, effort, task, rep):
         "edit_failures": sum(e["outcome"] != "applied" for e in edits), "recovered": recovered,
         "tool_calls": n_tools, "hit_cap": hit_cap, "malformed_calls": malformed, "repair_calls": len(repair_usage), **tot,
         "cost_usd": ((tot["in"] - tot["cached"]) * p_in + tot["cached"] * p_cached + tot["out"] * p_out) / 1e6,
-        "error": error, "steps": steps,
+        "error": error, "error_kind": error_kind, "steps": steps,
     }
 
 
-tasks = [edit_tasks.TASKS_BY_ID[t] for t in args.tasks.split(",")] if args.tasks else edit_tasks.TASKS
+tasks = ([edit_tasks.TASKS_BY_ID[t] for t in args.tasks.split(",")] if args.tasks
+         else [t for t in edit_tasks.TASKS if not t.trial])  # trial tasks run only when named
 jobs = [(m, e, t, rep) for m in args.models.split(",") for e in args.efforts.split(",") for t in tasks
         for rep in range(args.repeats)]
+if args.rerun_from:
+    failed = [json.loads(l) for l in open(args.rerun_from)]
+    failed = {(r["model"], r["effort"], r["task"], r["rep"]) for r in failed if r["arm"] == args.arm
+              and (r.get("error_kind") == "api" or "RateLimitError" in (r.get("error") or ""))}
+    jobs = [j for j in jobs if (j[0], j[1], j[2].id, j[3]) in failed]
 out_path = Path("runs") / f"edit_{datetime.now():%Y%m%d-%H%M%S}_{args.arm}{'_' + args.tag if args.tag else ''}.jsonl"
 out_path.parent.mkdir(exist_ok=True)
 print(f"{len(jobs)} attempts, arm={args.arm}, {len(tasks)} tasks, window=flex -> {out_path}")
@@ -247,7 +287,8 @@ with out_path.open("w") as f, ThreadPoolExecutor(args.workers) as pool:
               f"failed={row['edit_failures']} tools={row['tool_calls']}{' CAP' if row['hit_cap'] else ''} "
               f"${row['cost_usd']:.4f}" + (f"  ERROR {row['error'][:100]}" if row["error"] else ""))
 
-print(f"\nsolved {sum(r['solved'] for r in rows)}/{len(rows)}, regressed {sum(r['regressed'] for r in rows)}, "
+print(f"\napi errors (rerun with --rerun-from): {sum(r['error_kind'] == 'api' for r in rows)}")
+print(f"solved {sum(r['solved'] for r in rows)}/{len(rows)}, regressed {sum(r['regressed'] for r in rows)}, "
       f"edit failures {sum(r['edit_failures'] for r in rows)}/{sum(r['edit_calls'] for r in rows)}, "
       f"errors {sum(bool(r['error']) for r in rows)}")
 print(f"spent ${spent:.4f} of ${args.budget:.2f} budget; {len(jobs) - len(rows)} attempts skipped by the budget -> {out_path}")
