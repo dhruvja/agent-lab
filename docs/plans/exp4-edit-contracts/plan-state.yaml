@@ -2,7 +2,7 @@
   "schema_version": 2,
   "mode": "compact",
   "frontier": [
-    "phase-02"
+    "phase-03"
   ],
   "phases": [
     {
@@ -58,7 +58,7 @@
     {
       "id": "phase-02",
       "file": "02-tasks-and-pilot.md",
-      "status": "in_progress",
+      "status": "complete",
       "blocked_by": [
         "phase-01"
       ],
@@ -104,7 +104,7 @@
       "execution": {
         "run_id": "a018f759-2ae6-4928-82ed-2612b97da10a",
         "started_from": "17790b0",
-        "result": "",
+        "result": "a760217",
         "handoff": "docs/plans/exp4-edit-contracts/pilot.md#full-run-configuration",
         "consumed_handoffs": [
           "docs/plans/exp4-edit-contracts/README.md#what-gets-measured (Phase 01 lessons)"

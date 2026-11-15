@@ -100,3 +100,14 @@ stage 1: 51, stage 4: 2, stage None: 1
 - Projected cost $6.93; `--budget 9` per the whole run (split as `--budget 1.8` per arm), tag `full`
 - Wall time at the promo-credit cap (`--rpm 30`): the reruns managed 77 attempts in 133 minutes, about
   0.58 per minute. 1,080 attempts would take about 31 hours. Without the cap, raise `--rpm` and `--workers`.
+
+### Revised 2026-11-15: stay inside the Sail promo balance
+
+Dhruv chose to stay inside the promo credits. On 2026-11-15 the Usage API showed a $4.33 balance, below the
+$6.93 projection, so the run was cut down:
+
+- Qwen3.6-35B-A3B: 5 arms × 24 tasks × 3 repeats = 360 attempts, about $3.41.
+- DeepSeek-V4.1-Flash: 5 arms × 24 tasks × 1 repeat = 120 attempts, about $0.13.
+- GLM-5.3 is left out. It had 0 failed edits in the pilot, and even one repeat (about $1.04) would push the total over the balance.
+- `full_run.sh` runs one repeat at a time across all arms and stops starting runs once the full-run files
+  reach $3.90, so a cap stop still leaves complete repeats.

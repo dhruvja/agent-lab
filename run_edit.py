@@ -82,6 +82,7 @@ parser.add_argument("--arm", required=True, choices=["exact", "fuzzy", "repair",
 parser.add_argument("--models", required=True)
 parser.add_argument("--efforts", default="low", help="comma list")
 parser.add_argument("--repeats", type=int, default=1)
+parser.add_argument("--rep-start", type=int, default=0, help="index of the first repeat, to run repeats one at a time")
 parser.add_argument("--tasks", help="comma list of task ids (default: every non-trial task)")
 parser.add_argument("--max-tools", type=int, default=20, help="tool calls per attempt before it is cut off")
 parser.add_argument("--max-output", type=int, default=16000)
@@ -262,7 +263,7 @@ def attempt(model, effort, task, rep):
 tasks = ([edit_tasks.TASKS_BY_ID[t] for t in args.tasks.split(",")] if args.tasks
          else [t for t in edit_tasks.TASKS if not t.trial])  # trial tasks run only when named
 jobs = [(m, e, t, rep) for m in args.models.split(",") for e in args.efforts.split(",") for t in tasks
-        for rep in range(args.repeats)]
+        for rep in range(args.rep_start, args.rep_start + args.repeats)]
 if args.rerun_from:
     failed = [json.loads(l) for l in open(args.rerun_from)]
     failed = {(r["model"], r["effort"], r["task"], r["rep"]) for r in failed if r["arm"] == args.arm

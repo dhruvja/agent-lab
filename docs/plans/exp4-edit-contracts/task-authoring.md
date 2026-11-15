@@ -9,7 +9,7 @@ the right place.
 
 ## What you deliver
 
-One file, `tasks_<name>.py`, in `/Users/dhruvjain/Documents/playground/agent-lab/`. It exports:
+One file, `tasks_<name>.py`, at the repo root. It exports:
 
 - `REPO = Repo(name, files, public_base)` from `edit_types`. `files` is `{path: text}` for a small
   Python package, including `<pkg>/__init__.py`. `public_base` holds the repo's existing tests, which
@@ -68,7 +68,7 @@ Don't copy their difficulty.
 ## Workflow
 
 1. Write `tasks_<name>.py`.
-2. Run `cd /Users/dhruvjain/Documents/playground/agent-lab && uv run edit_tasks.py tasks_<name>`.
+2. Run `uv run edit_tasks.py tasks_<name>`.
    Every task must print `ok`. The check confirms that:
    - the original fails the hidden tests and passes the regression tests
    - the reference passes hidden, regression and public tests
