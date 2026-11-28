@@ -1,9 +1,7 @@
 {
   "schema_version": 2,
   "mode": "compact",
-  "frontier": [
-    "phase-03"
-  ],
+  "frontier": [],
   "phases": [
     {
       "id": "phase-01",
@@ -115,7 +113,7 @@
     {
       "id": "phase-03",
       "file": "03-full-run-and-report.md",
-      "status": "pending",
+      "status": "complete",
       "blocked_by": [
         "phase-02"
       ],
@@ -127,33 +125,41 @@
       ],
       "verification": [
         {
-          "command": "uv run report_edit.py runs/edit_*_full.jsonl",
-          "outcome": "not-run",
-          "evidence": ""
+          "command": "uv run report_edit.py runs/edit_*_full.jsonl runs/edit_*_rerun.jsonl runs/edit_*_local.jsonl",
+          "outcome": "pass",
+          "evidence": "uv run report_edit.py runs/edit_*_full.jsonl runs/edit_*_rerun.jsonl runs/edit_*_local.jsonl: main, paired, stressor and hypothesis sections, exit 0; output in results.md"
         },
         {
           "command": "row count and total cost check against pilot.md configuration",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "deviation",
+          "evidence": "456 full-run rows = 24 tasks x (Qwen 5 arms x 3 repeats - 1 whole repeat cut by the cap) + DeepSeek 5 arms x 1; 9 errored rows rerun (rerun_errors.sh), 2 left (repair arm, invalid anyway). Cost $3.94 full run + $0.13 reruns = $4.07 against the $3.90 promo cap: over by $0.17 because the cap is checked between arms"
         },
         {
           "command": "edit_contracts.png exists",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "edit_contracts.png written by report_edit.py, 3 panels (Qwen, DeepSeek, Inkling local)"
         },
         {
           "command": "git status -sb (root README unchanged, nothing pushed)",
-          "outcome": "not-run",
-          "evidence": ""
+          "outcome": "pass",
+          "evidence": "git status -sb: main...origin/main [ahead 1] after ea32302; root README.md unchanged; nothing pushed"
         }
       ],
-      "evidence": [],
+      "evidence": [
+        "uv run report_edit.py runs/edit_*_full.jsonl runs/edit_*_rerun.jsonl runs/edit_*_local.jsonl: main, paired, stressor and hypothesis sections, exit 0; output in results.md",
+        "456 full-run rows = 24 tasks x (Qwen 5 arms x 3 repeats - 1 whole repeat cut by the cap) + DeepSeek 5 arms x 1; 9 errored rows rerun (rerun_errors.sh), 2 left (repair arm, invalid anyway). Cost $3.94 full run + $0.13 reruns = $4.07 against the $3.90 promo cap: over by $0.17 because the cap is checked between arms",
+        "edit_contracts.png written by report_edit.py, 3 panels (Qwen, DeepSeek, Inkling local)",
+        "git status -sb: main...origin/main [ahead 1] after ea32302; root README.md unchanged; nothing pushed",
+        "Repair arm invalid: parser accepted only <old>-tagged replies; 126/130 Qwen repairs never tried. Parser fixed, arm not rerun (needs ~$0.80, promo balance $0.27). H4 not testable",
+        "Fuzzy reindent bug (tab block rewritten with spaces when the match starts at an unindented line) hit 4 Qwen fuzzy edits; fixed, replay_edits.py --legacy-tabs reproduces it",
+        "Dhruv chose on 2026-11-28 to report with the data as it stands rather than buy credit for the repair rerun and the third whole repeat"
+      ],
       "blocker_reason": "",
       "execution": {
-        "run_id": "",
-        "started_from": "",
-        "result": "",
-        "handoff": "",
+        "run_id": "a0daa099-f7ba-4202-a47b-9ad73ba47de6",
+        "started_from": "7fd1cc2",
+        "result": "ea32302",
+        "handoff": "docs/plans/exp4-edit-contracts/results.md",
         "consumed_handoffs": [
           "docs/plans/exp4-edit-contracts/pilot.md#full-run-configuration"
         ],
