@@ -68,6 +68,13 @@ class Fuzzy(unittest.TestCase):
         self.assertIn("\tif units > 10:\n\t\ttotal *= 0.85\n\telif units > 5:\n\t\ttotal *= 0.95\n", f["p.py"])
         compile(f["p.py"], "p.py", "exec")  # no TabError
 
+    def test_stage3_block_from_unindented_def_keeps_tabs(self):
+        old = "def price(units, unit_price):\n    total = units * unit_price"  # space-indented copy of a tab file
+        new = "def price(units, unit_price):\n    total = units * unit_price * 2"
+        f, r = T.fuzzy({"p.py": TABS}, "p.py", old, new)
+        self.assertEqual((r["outcome"], r["stage"]), ("applied", 3))
+        self.assertIn("\n\ttotal = units * unit_price * 2\n", f["p.py"])
+
     def test_stage3_dup_is_ambiguous(self):
         old = 'if qty <= 0:\n    raise ValueError("quantity must be positive")'  # dedented copy of a duplicated block
         _, r = T.fuzzy({"s.py": DUP}, "s.py", old, "pass")
@@ -87,6 +94,19 @@ class Fuzzy(unittest.TestCase):
 
     def test_no_match(self):
         _, r = T.fuzzy({"a.py": "x = 1\n"}, "a.py", "something else entirely", "y")
+        self.assertEqual(r["outcome"], "no_match")
+
+    def test_safe_keeps_ws_and_indent_stages(self):
+        _, r = T.fuzzy({"p.py": TABS}, "p.py", "    if units > 10:\n        total *= 0.9", "    pass", max_stage=3)
+        self.assertEqual((r["outcome"], r["stage"]), ("applied", 3))
+
+    def test_safe_skips_unicode_and_similarity(self):
+        files = {"m.py": UNI}
+        f, r = T.fuzzy(files, "m.py", '    return "can\'t ship - out of stock"', '    return "x"', max_stage=3)
+        self.assertEqual(r["outcome"], "no_match")
+        self.assertIs(f, files)
+        src = {"g.py": "def perimeter(w, h):\n    return 2 * (w + h)\n"}
+        _, r = T.fuzzy(src, "g.py", "def perimeter(w, h):\n    return 2 * (w+h)", "pass", max_stage=3)
         self.assertEqual(r["outcome"], "no_match")
 
     def test_multi_sequential_edits(self):

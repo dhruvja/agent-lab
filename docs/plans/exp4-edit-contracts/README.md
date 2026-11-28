@@ -34,6 +34,66 @@ When an open model edits code through a tool, which contract gets the most corre
   numbers under the next.
 - **H4:** repair reaches fuzzy's success rate at a higher cost per task.
 
+## Follow-up hypotheses (written 2026-11-28, after the Qwen full run, before any Inkling or offline-replay result)
+
+Full run on Qwen3.6-35B-A3B, 72 attempts per arm: fuzzy cut failed edits from 122 to 28 against exact but solved
+50 against 52 (p = 0.85), with regressions 7 against 3 (p = 0.33). Fuzzy attempts that used stage 4 or 5 regressed
+6 of 21 times, the rest 1 of 51 (p = 0.002), but those stages fire mostly on the `uni` tasks that every arm finds
+hard. Two follow-ups:
+
+- **`safe` arm:** fuzzy cut to stages 1–3 (`edit_tools.fuzzy(max_stage=3)`).
+- **Offline replay** (`replay_edits.py`, no model calls): rebuild each attempt's file state from the logged tool
+  calls and judge every edit that matched loosely. An edit's **kept lines** are the lines that the model's
+  `old_string → new_string` diff leaves unchanged. A loose match causes **collateral change** when a kept line in
+  the result differs from that line in the file: it is *whitespace-only* when the lines are equal after stripping both ends,
+  otherwise *content*. A change in leading whitespace is reported apart from a trailing-only one, since indentation is code in Python. Content collateral means the edit rewrote code the model meant to keep.
+
+Predictions:
+
+- **H5:** most logged stage-4/5 matches cause content collateral. Stage 2–3 matches cause none.
+- **H6:** replaying exact's failed edits through `safe` and `fuzzy`: `safe` rescues some, with no content
+  collateral; nearly all of fuzzy's extra rescues (stage 4/5) carry content collateral.
+- **H7:** on Inkling 2 Mini (local, Ollama), repeat 0: if exact has fewer than 10 failed edits, Inkling is at the
+  ceiling, as DeepSeek was, and repeats 1–2 are not run. Otherwise fuzzy has fewer failed edits than exact and
+  solves within noise of it, `safe` sits between them on failed edits, and `safe` has no more regressions than fuzzy.
+  (Written when 4 of Inkling's 24 exact attempts had finished, with 2 failed edits between them.)
+
+### Results (2026-11-28)
+
+**Harness bug found by the replay.** Before 2026-11-28, fuzzy stages 3–5 took the tab-or-spaces style from the
+first non-blank line of the matched block. A block starting at an unindented `def` in a tab-indented file was
+rewritten with spaces. It hit 4 Qwen fuzzy edits, all in attempts that regressed (3 in
+`metrics-negative-quantities`, where the model's own edit text doesn't parse either). Fixed in `edit_tools._splice`
+(style from the whole block); `legacy_tabs=True` / `replay_edits.py --legacy-tabs` reproduces it, and with it the
+replay matches all 192 logged exact/fuzzy attempts. Inkling's safe and fuzzy arms run on the fixed tool.
+
+Replay (`uv run replay_edits.py --legacy-tabs runs/edit_*_full.jsonl`), Qwen only (DeepSeek had no loose matches):
+
+| set | edits | clean | whitespace | prose only | code changed | no longer parses | model's own text broken |
+|---|---|---|---|---|---|---|---|
+| actual fuzzy matches, stage 3 | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
+| actual fuzzy matches, stage 4–5 | 32 | 15 | 1 | 6 | 5 | 2 | 3 |
+| exact's 108 no_match edits via fuzzy, stage 3 | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
+| exact's 108 no_match edits via fuzzy, stage 4–5 | 96 | 44 | 7 | 25 | 4 | 11 | 5 |
+| exact's 108 no_match edits via safe | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
+
+Of exact's other no_match edits, fuzzy left 7 unmatched and 4 ambiguous; safe left 107 unmatched.
+
+- **H5: not supported as worded.** Half of the stage 4–5 matches (16/32) changed a kept line, not most, and 6 of
+  those 16 touched only docstrings or comments. 7/32 changed code or broke parsing (example: a stage 5 match
+  rewrote a kept `backoff_factor: float = 2.0` to `5.0`). Stage 2–3 matches: none changed a kept line (3/3 clean).
+- **H6: not supported.** `safe` rescued 1 of Qwen's 108 misses. Qwen's misses are almost all Unicode: it types
+  straight quotes and dashes where the file has curly ones, so only stage 4 reaches them. Fuzzy's 96 stage 4–5
+  rescues were about half clean (44), not nearly all harmful; 15 changed code or broke parsing.
+- **Consequence:** `safe` on Qwen would behave like exact, so it isn't run.
+- **H7: ceiling.** Inkling repeat 0, all arms finished: exact 24/24, safe 23/24, fuzzy 24/24 solved, 0 regressions
+  anywhere, and fuzzy never reached stage 4 or 5 (2 stage-2 matches). Exact alone: 24/24 solved, 0 regressions, 3 no_match (all whitespace or
+  indentation; `safe` rescues all 3) and 15 `bad_path` (wrong file paths, which no edit contract changes). The rule
+  counted failed edits without saying whether `bad_path` counts; read as match failures, 3 < 10. Repeats 1–2 are
+  not run.
+- Task-level differences at 72 attempts per arm will not be significant. H5 and H6 are the evidence for the
+  mechanism; H7 checks that the pattern isn't Qwen-specific.
+
 ## Setup
 
 **Harness.** The paper's minimum viable harness (section 16.10): a plain loop with no planning step and

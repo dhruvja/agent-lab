@@ -6,6 +6,7 @@ result["outcome"] is one of: applied, no_match, ambiguous, out_of_range, bad_pat
   exact  old must occur exactly once (Claude Code's contract)
   fuzzy  try exact, then four looser line-based stages; the first stage with exactly one match wins,
          a stage with two or more matches is `ambiguous` (stops the chain)
+  safe   fuzzy with max_stage=3: whitespace and indentation only, never Unicode folding or similarity
   lines  replace lines start..end (1-based, inclusive)
   whole  replace the whole file
 The repair arm reuses `exact`; its extra model call lives in run_edit.py.
@@ -48,9 +49,8 @@ def _leading(line):
     return line[: len(line) - len(line.lstrip(" \t"))]
 
 
-def _reindent(new_lines, old_base, file_base):
+def _reindent(new_lines, old_base, file_base, use_tabs):
     """Move new_lines from old's base indent to the file's, converting tabs/spaces to the file's style."""
-    use_tabs = file_base.startswith("\t")
     cols = lambda ws: len(ws.replace("\t", "    "))
     out = []
     for line in new_lines:
@@ -75,7 +75,7 @@ def _norm_unicode(line):
     return line.translate(UNICODE_MAP).strip()
 
 
-def fuzzy(files, path, old, new):
+def fuzzy(files, path, old, new, max_stage=5, legacy_tabs=False):
     files2, res = exact(files, path, old, new)
     if res["outcome"] != "no_match" or not _check_path(files, path) or not old.strip():
         return files2, {**res, "stage": 1 if res["outcome"] == "applied" else None}
@@ -84,13 +84,15 @@ def fuzzy(files, path, old, new):
     flines, olines, nlines = _lines(text), _lines(old), _lines(new) if new else []
     k = len(olines)
     stages = [(2, _norm_ws, False), (3, _norm_indent, True), (4, _norm_unicode, True)]
-    for stage, norm, reindent in stages:
+    for stage, norm, reindent in stages[:max_stage - 1]:
         target = [norm(l) for l in olines]
         hits = [i for i in range(len(flines) - k + 1) if [norm(l) for l in flines[i:i + k]] == target]
         if len(hits) > 1:
             return files, _result("ambiguous", stage=stage, message=f"old_string matches {len(hits)} places; include more surrounding lines")
         if len(hits) == 1:
-            return _splice(files, path, flines, hits[0], k, nlines, olines, reindent, trailing_nl, stage)
+            return _splice(files, path, flines, hits[0], k, nlines, olines, reindent, trailing_nl, stage, legacy_tabs)
+    if max_stage < 5:
+        return files, _result("no_match", stage=None, message="old_string was not found in the file, even ignoring whitespace and indentation")
     # stage 5: one block of the same length with a difflib ratio >= FUZZY_RATIO
     target = "\n".join(_norm_unicode(l) for l in olines)
     scored = [(difflib.SequenceMatcher(None, target, "\n".join(_norm_unicode(l) for l in flines[i:i + k])).ratio(), i)
@@ -99,17 +101,20 @@ def fuzzy(files, path, old, new):
     if len(good) > 1:
         return files, _result("ambiguous", stage=5, message=f"old_string is close to {len(good)} places; include more surrounding lines")
     if len(good) == 1:
-        return _splice(files, path, flines, good[0], k, nlines, olines, True, trailing_nl, 5)
+        return _splice(files, path, flines, good[0], k, nlines, olines, True, trailing_nl, 5, legacy_tabs)
     return files, _result("no_match", stage=None, message="old_string was not found in the file, even ignoring whitespace and punctuation")
 
 
-def _splice(files, path, flines, i, k, nlines, olines, reindent, trailing_nl, stage):
+def _splice(files, path, flines, i, k, nlines, olines, reindent, trailing_nl, stage, legacy_tabs):
     if reindent:
         old_base = _leading(next((l for l in olines if l.strip()), ""))
         file_base = _leading(next((l for l in flines[i:i + k] if l.strip()), ""))
-        nlines = _reindent(nlines, old_base, file_base)
+        # the style comes from the whole matched block: a block that starts at an unindented `def` is still tab-indented.
+        # legacy_tabs reproduces the pre-2026-11-28 bug (style from the block's first line only) for replaying old runs.
+        use_tabs = file_base.startswith("\t") if legacy_tabs else any(l.startswith("\t") for l in flines[i:i + k])
+        nlines = _reindent(nlines, old_base, file_base, use_tabs)
     out = flines[:i] + nlines + flines[i + k:]
-    return {**files, path: "\n".join(out) + ("\n" if trailing_nl else "")}, _result("applied", stage=stage)
+    return {**files, path: "\n".join(out) + ("\n" if trailing_nl else "")}, _result("applied", stage=stage, line=i + 1)
 
 
 def lines(files, path, start, end, new):

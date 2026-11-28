@@ -6,12 +6,14 @@ The final files are graded on hidden tests and on regression tests for code the 
 
   exact   edit_file(path, old_string, new_string); old_string must occur exactly once
   fuzzy   the same call; misses fall through a whitespace/indent/Unicode/similarity chain (edit_tools.fuzzy)
+  safe    fuzzy cut to its whitespace and indentation stages (no Unicode folding, no similarity match)
   repair  exact, and on a miss one extra model call (no tools) picks the exact snippet; then exact is retried once
   lines   edit_lines(path, start_line, end_line, new_text); read_file shows line numbers in this arm only
   whole   write_file(path, content)
 
 Requests run on Sail flex as background Responses, polled (the call/poll code is copied from run_search.py, which
-parses its arguments at import).
+parses its arguments at import). Models named ollama/<name> run on the local Ollama server instead, as plain
+synchronous Responses calls at $0.
 
 Run:  uv run run_edit.py --arm exact --models deepseek-ai/DeepSeek-V4.1-Flash --repeats 1 --budget 0.5 --tag trial
 Writes runs/edit_<timestamp>_<arm>_<tag>.jsonl, one line per attempt.
@@ -74,11 +76,14 @@ EDIT_TOOLS = {
     "whole": fn("write_file", "Replace the whole content of a file.", {"path": S, "content": S}),
 }
 EDIT_TOOLS["repair"] = EDIT_TOOLS["exact"]
+EDIT_TOOLS["safe"] = fn("edit_file", "Replace old_string with new_string in a file. Copy old_string from the file; small "
+                        "whitespace or indentation differences are tolerated, but it must identify exactly one place.",
+                        {"path": S, "old_string": S, "new_string": S})
 
 sys.stdout.reconfigure(line_buffering=True)  # progress shows up when output goes to a log file
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--arm", required=True, choices=["exact", "fuzzy", "repair", "lines", "whole"])
+parser.add_argument("--arm", required=True, choices=["exact", "fuzzy", "safe", "repair", "lines", "whole"])
 parser.add_argument("--models", required=True)
 parser.add_argument("--efforts", default="low", help="comma list")
 parser.add_argument("--repeats", type=int, default=1)
@@ -89,14 +94,16 @@ parser.add_argument("--max-output", type=int, default=16000)
 parser.add_argument("--workers", type=int, default=4)
 parser.add_argument("--rpm", type=int, default=30, help="API requests per minute across all threads, polls included "
                     "(Sail caps accounts on promotional credits)")
-parser.add_argument("--rerun-from", help="run file: rerun only its attempts that failed on the API (error_kind=api)")
+parser.add_argument("--rerun-from", help="run file: rerun only its attempts that ended in an error (API or harness)")
 parser.add_argument("--budget", type=float, required=True, help="stop starting new attempts once this run has spent this many USD")
 parser.add_argument("--tag", default="")
 args = parser.parse_args()
 
-if not os.environ.get("SAIL_API_KEY"):
+LOCAL = "ollama/"
+local = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama", max_retries=2, timeout=1800)
+if any(not m.startswith(LOCAL) for m in args.models.split(",")) and not os.environ.get("SAIL_API_KEY"):
     sys.exit("export SAIL_API_KEY first (create one at https://app.sailresearch.com/api-keys)")
-client = OpenAI(base_url="https://api.sailresearch.com/v1", api_key=os.environ["SAIL_API_KEY"], max_retries=0)
+client = OpenAI(base_url="https://api.sailresearch.com/v1", api_key=os.environ.get("SAIL_API_KEY", ""), max_retries=0)
 _sent, _lock = deque(), threading.Lock()
 
 
@@ -138,6 +145,9 @@ def call(model, effort, conversation, tools, tries=3):
 
 def _call_once(model, effort, conversation, tools):
     kw = {"tools": tools, "tool_choice": "auto"} if tools else {}
+    if model.startswith(LOCAL):
+        return local.responses.create(model=model.removeprefix(LOCAL), input=conversation, reasoning={"effort": effort},
+                                      max_output_tokens=args.max_output, **kw)
     r = api(client.responses.create, model=model, input=conversation, background=True, reasoning={"effort": effort},
                                 max_output_tokens=args.max_output, metadata={"completion_window": "flex"},
                                 extra_headers={"Idempotency-Key": str(uuid.uuid4())}, **kw)
@@ -155,8 +165,9 @@ def _call_once(model, effort, conversation, tools):
 
 def usage(r):
     u = r.usage
-    return {"in": u.input_tokens, "cached": u.input_tokens_details.cached_tokens or 0, "out": u.output_tokens,
-            "reasoning": u.output_tokens_details.reasoning_tokens or 0}
+    # Sail sometimes sends usage without the details objects (6 full-run attempts crashed here before 2026-11-28)
+    return {"in": u.input_tokens, "cached": getattr(u.input_tokens_details, "cached_tokens", 0) or 0,
+            "out": u.output_tokens, "reasoning": getattr(u.output_tokens_details, "reasoning_tokens", 0) or 0}
 
 
 def test_report(files, task):
@@ -182,14 +193,20 @@ def attempt(model, effort, task, rep):
                 prompt = REPAIR_PROMPT.format(path=path, message=res["message"], old=a["old_string"], file=files[path])
                 r = call(model, effort, [{"role": "user", "content": prompt}], None)
                 repair_usage.append(usage(r))
-                m = re.search(r"<old>\n?(.*?)\n?</old>", r.output_text or "", re.S)
-                if m:
-                    new_files, res2 = edit_tools.exact(files, path, m.group(1), a["new_string"])
-                    res = {**res2, "repaired": True, "first": res["outcome"]}
+                # the <old> tags when present, else the whole reply: Qwen often answers with the bare snippet
+                # (before 2026-11-28 only tagged replies counted, so 126 of 130 Qwen repairs were never tried)
+                reply = r.output_text or ""
+                m = (re.search(r"<old>\n?(.*?)\n?</old>", reply, re.S)
+                     or re.fullmatch(r"\s*```\w*\n(.*?)\n?```\s*", reply, re.S))
+                snippet = m.group(1) if m else reply.strip("\n")
+                if snippet.strip():
+                    new_files, res2 = edit_tools.exact(files, path, snippet, a["new_string"])
+                    res = {**res2, "repaired": True, "first": res["outcome"], "repair_reply": reply[:1000]}
                 else:
-                    res = {**res, "repaired": False}
-        elif args.arm == "fuzzy":
-            new_files, res = edit_tools.fuzzy(files, path, a["old_string"], a["new_string"])
+                    res = {**res, "repaired": False, "repair_reply": reply[:1000]}
+        elif args.arm in ("fuzzy", "safe"):
+            new_files, res = edit_tools.fuzzy(files, path, a["old_string"], a["new_string"],
+                                              max_stage=5 if args.arm == "fuzzy" else 3)
         elif args.arm == "lines":
             new_files, res = edit_tools.lines(files, path, a["start_line"], a["end_line"], a["new_text"])
         else:
@@ -249,7 +266,7 @@ def attempt(model, effort, task, rep):
     recovered = sum(1 for i, e in enumerate(edits) if e["outcome"] != "applied"
                     and any(x["outcome"] == "applied" and x["path"] == e["path"] for x in edits[i + 1:]))
     tot = {k: sum(s[k] for s in steps + repair_usage) for k in ("in", "cached", "out", "reasoning")}
-    p_in, p_cached, p_out = FLEX_PRICES.get(model, (float("nan"),) * 3)
+    p_in, p_cached, p_out = (0, 0, 0) if model.startswith(LOCAL) else FLEX_PRICES.get(model, (float("nan"),) * 3)
     return {
         "model": model, "effort": effort, "arm": args.arm, "task": task.id, "repo": task.repo,
         "stressors": task.stressors, "rep": rep, **g, "edits": edits, "edit_calls": len(edits),
@@ -266,12 +283,12 @@ jobs = [(m, e, t, rep) for m in args.models.split(",") for e in args.efforts.spl
         for rep in range(args.rep_start, args.rep_start + args.repeats)]
 if args.rerun_from:
     failed = [json.loads(l) for l in open(args.rerun_from)]
-    failed = {(r["model"], r["effort"], r["task"], r["rep"]) for r in failed if r["arm"] == args.arm
-              and (r.get("error_kind") == "api" or "RateLimitError" in (r.get("error") or ""))}
+    failed = {(r["model"], r["effort"], r["task"], r["rep"]) for r in failed if r["arm"] == args.arm and r.get("error")}
     jobs = [j for j in jobs if (j[0], j[1], j[2].id, j[3]) in failed]
 out_path = Path("runs") / f"edit_{datetime.now():%Y%m%d-%H%M%S}_{args.arm}{'_' + args.tag if args.tag else ''}.jsonl"
 out_path.parent.mkdir(exist_ok=True)
-print(f"{len(jobs)} attempts, arm={args.arm}, {len(tasks)} tasks, window=flex -> {out_path}")
+window = "local" if all(m.startswith(LOCAL) for m in args.models.split(",")) else "flex"
+print(f"{len(jobs)} attempts, arm={args.arm}, {len(tasks)} tasks, window={window} -> {out_path}")
 
 rows = []
 with out_path.open("w") as f, ThreadPoolExecutor(args.workers) as pool:
